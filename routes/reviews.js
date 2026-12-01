@@ -23,12 +23,21 @@ router.post('/submit', async (req, res) => {
     if (!patient || patient.role !== 'patient')
       return res.status(403).json({ success: false, message: 'Only patients can submit reviews' });
 
-    const { psychiatristId, rating, comment } = req.body;
-    if (!psychiatristId || !rating || !comment)
-      return res.status(400).json({ success: false, message: 'Rating and comment are required' });
+    const { appointmentId, rating, comment } = req.body;
+    if (!appointmentId || !rating || !comment)
+      return res.status(400).json({ success: false, message: 'Appointment, rating and comment are required' });
     if (rating < 1 || rating > 5)
       return res.status(400).json({ success: false, message: 'Rating must be between 1 and 5' });
 
+    // A review can only be written from the patient's own COMPLETED appointment
+    const Appointment = require('../models/Appointment');
+    const appointment = await Appointment.findById(appointmentId);
+    if (!appointment || appointment.patient.toString() !== decoded.id)
+      return res.status(404).json({ success: false, message: 'Appointment not found' });
+    if (appointment.status !== 'completed')
+      return res.status(400).json({ success: false, message: 'You can review a psychiatrist only after your appointment is completed' });
+
+    const psychiatristId = appointment.psychiatrist;
     const psy = await User.findOne({ _id: psychiatristId });
     if (!psy) return res.status(404).json({ success: false, message: 'Psychiatrist not found' });
 
@@ -37,6 +46,7 @@ router.post('/submit', async (req, res) => {
     if (existing) {
       existing.rating = parseInt(rating);
       existing.comment = comment;
+      existing.appointment = appointment._id;
       existing.createdAt = new Date();
       await existing.save();
       return res.json({ success: true, message: 'Review updated successfully!', review: existing });
@@ -45,6 +55,7 @@ router.post('/submit', async (req, res) => {
     const review = new Review({
       patient: decoded.id,
       psychiatrist: psychiatristId,
+      appointment: appointment._id,
       patientName: patient.fullName,
       psychiatristName: psy.fullName,
       rating: parseInt(rating),
@@ -55,6 +66,19 @@ router.post('/submit', async (req, res) => {
 
   } catch (err) {
     console.error('Submit review error:', err);
+    res.status(500).json({ success: false, message: err.message });
+  }
+});
+
+// Reviews written by the logged-in patient (used to show "Edit review" on appointment cards)
+router.get('/mine', async (req, res) => {
+  try {
+    const Review = require('../models/Review');
+    const decoded = getUser(req);
+    if (!decoded) return res.status(401).json({ success: false, message: 'Not authenticated' });
+    const reviews = await Review.find({ patient: decoded.id }).select('psychiatrist rating comment');
+    res.json({ success: true, reviews });
+  } catch (err) {
     res.status(500).json({ success: false, message: err.message });
   }
 });

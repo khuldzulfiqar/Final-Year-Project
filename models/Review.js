@@ -3,6 +3,8 @@ const mongoose = require('mongoose');
 const reviewSchema = new mongoose.Schema({
   patient: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
   psychiatrist: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
+  // The completed appointment this review was written from
+  appointment: { type: mongoose.Schema.Types.ObjectId, ref: 'Appointment', default: null },
   patientName: { type: String, required: true },
   psychiatristName: { type: String, required: true },
   rating: { type: Number, required: true, min: 1, max: 5 },

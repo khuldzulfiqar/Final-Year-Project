@@ -569,6 +569,32 @@
       .ap-actions { padding: 0.75rem 1rem 0.9rem; }
     }
 
+    /* ── REVIEW (from a completed appointment card) ── */
+    .btn-review-appt {
+      display: inline-flex; align-items: center; gap: 0.4rem;
+      border: 1.5px solid #f59e0b; color: #b45309; background: #fff;
+      border-radius: 8px; padding: 0.5rem 0.95rem;
+      font-weight: 600; font-size: 0.82rem; cursor: pointer;
+      transition: all 0.2s; font-family: 'DM Sans', sans-serif;
+    }
+    .btn-review-appt:hover { background: #fffbeb; }
+    .btn-review-appt.reviewed { border-color: var(--teal); color: var(--teal-dark); }
+    .btn-review-appt.reviewed:hover { background: rgba(13, 115, 119, 0.06); }
+    .rv-overlay {
+      position: fixed; inset: 0; background: rgba(0, 0, 0, 0.5); z-index: 2000;
+      display: none; align-items: center; justify-content: center; padding: 1rem;
+    }
+    .rv-overlay.show { display: flex; }
+    .rv-modal {
+      background: #fff; border-radius: 20px; padding: 2rem; max-width: 500px; width: 100%;
+      max-height: 90vh; overflow-y: auto; box-shadow: 0 20px 60px rgba(0, 0, 0, 0.3);
+    }
+    .rv-title { font-family: 'Playfair Display', serif; font-size: 1.4rem; font-weight: 700; margin-bottom: 0.25rem; }
+    .rv-sub { color: var(--text-muted); font-size: 0.875rem; margin-bottom: 1.25rem; }
+    .star-input { display: flex; gap: 0.3rem; margin-top: 0.5rem; }
+    .star-input span { font-size: 2rem; cursor: pointer; color: #ddd; transition: color 0.15s; }
+    .star-input span.active { color: #f59e0b; }
+
     .rejection-box {
       background: #fff5f5;
       border-radius: 8px;
@@ -1009,12 +1035,46 @@
     </main>
   </div>
 
+  <!-- REVIEW MODAL (opened from a completed appointment card) -->
+  <div class="rv-overlay" id="review-modal">
+    <div class="rv-modal">
+      <div style="display:flex; justify-content:space-between; align-items:flex-start; margin-bottom:0.5rem;">
+        <div>
+          <div class="rv-title">⭐ <span id="review-modal-title">Leave a Review</span></div>
+          <div class="rv-sub" id="review-psy-name"></div>
+        </div>
+        <button onclick="closeReviewModal()" style="background:none;border:none;font-size:1.5rem;cursor:pointer;color:var(--text-muted);">✕</button>
+      </div>
+      <div id="review-alert" class="alert-box"></div>
+      <div class="mb-3">
+        <label class="form-label">Your Rating *</label>
+        <div class="star-input" id="star-input">
+          <span onclick="setRating(1)" onmouseover="hoverRating(1)" onmouseout="resetHover()">★</span>
+          <span onclick="setRating(2)" onmouseover="hoverRating(2)" onmouseout="resetHover()">★</span>
+          <span onclick="setRating(3)" onmouseover="hoverRating(3)" onmouseout="resetHover()">★</span>
+          <span onclick="setRating(4)" onmouseover="hoverRating(4)" onmouseout="resetHover()">★</span>
+          <span onclick="setRating(5)" onmouseover="hoverRating(5)" onmouseout="resetHover()">★</span>
+        </div>
+        <div id="rating-label" style="font-size:0.82rem;color:var(--text-muted);margin-top:0.4rem;">Click to rate</div>
+      </div>
+      <div class="mb-4">
+        <label class="form-label">Your Review *</label>
+        <textarea id="review-comment" class="form-control" rows="4" placeholder="Share your experience..." style="resize:vertical;"></textarea>
+      </div>
+      <button class="btn-submit" id="submit-review-btn" onclick="submitReview()">Submit Review</button>
+    </div>
+  </div>
+
   <script src="/js/app.js"></script>
   <script>
     if (!Auth.isLoggedIn()) window.location.href = '/login';
 
     let allPatientAppts = [];
     let currentApptFilter = 'all';
+    let myReviews = {};            // psychiatristId -> { rating, comment }
+    let reviewingAppt = null;      // completed appointment currently being reviewed
+    let selectedRating = 0;
+    const ratingLabels = { 1: 'Poor', 2: 'Fair', 3: 'Good', 4: 'Very Good', 5: 'Excellent' };
 
     function logout() { Auth.clear(); window.location.href = '/login'; }
 
@@ -1094,8 +1154,13 @@
     /* ── PATIENT ── */
     async function loadPatientAppointments() {
       try {
-        const data = await apiCall('/api/appointments/patient');
+        const [data, revData] = await Promise.all([
+          apiCall('/api/appointments/patient'),
+          apiCall('/api/reviews/mine').catch(() => ({ reviews: [] }))
+        ]);
         allPatientAppts = data.appointments || [];
+        myReviews = {};
+        (revData.reviews || []).forEach(r => { myReviews[r.psychiatrist] = { rating: r.rating, comment: r.comment }; });
         const pending = allPatientAppts.filter(a => apptBucket(a) === 'pending').length;
         const accepted = allPatientAppts.filter(a => apptBucket(a) === 'accepted').length;
         document.getElementById('stat-total').textContent = allPatientAppts.length;
@@ -1191,7 +1256,13 @@
           ? `<a class="chat-link chat-icon-btn" href="/chat?with=${a.psychiatrist}" title="Message ${a.psychiatristName}" aria-label="Message ${a.psychiatristName}">${AP_ICON.chat}</a>`
           : '';
         const joinBtn = canChatJoin ? joinMeetingButton(a) : '';
-        const actions = (chatBtn || joinBtn) ? `<div class="ap-actions">${chatBtn}${joinBtn}</div>` : '<div class="ap-spacer"></div>';
+        // Reviews are only possible from a COMPLETED appointment
+        const reviewBtn = a.status === 'completed'
+          ? (myReviews[a.psychiatrist]
+              ? `<button class="btn-review-appt reviewed" onclick="openReviewModal('${a._id}')">✏️ Edit Your Review (${myReviews[a.psychiatrist].rating}★)</button>`
+              : `<button class="btn-review-appt" onclick="openReviewModal('${a._id}')">⭐ Leave a Review</button>`)
+          : '';
+        const actions = (chatBtn || joinBtn || reviewBtn) ? `<div class="ap-actions">${chatBtn}${joinBtn}${reviewBtn}</div>` : '<div class="ap-spacer"></div>';
 
         return `
     <div class="appt-card ap-card ${a.status}">
@@ -1216,6 +1287,60 @@
   `;
       }).join('');
     }
+
+    /* ── REVIEWS (from a completed appointment card) ── */
+    function openReviewModal(appointmentId) {
+      const a = allPatientAppts.find(x => x._id === appointmentId);
+      if (!a || a.status !== 'completed') return;
+      reviewingAppt = a;
+      const existing = myReviews[a.psychiatrist];
+      selectedRating = existing ? existing.rating : 0;
+      document.getElementById('review-comment').value = existing ? existing.comment : '';
+      document.getElementById('review-alert').style.display = 'none';
+      document.getElementById('review-modal-title').textContent = existing ? 'Edit Your Review' : 'Leave a Review';
+      document.getElementById('review-psy-name').textContent = `for ${a.psychiatristName}`;
+      document.getElementById('rating-label').textContent = existing ? `${selectedRating}/5 — ${ratingLabels[selectedRating]}` : 'Click to rate';
+      updateStarDisplay(selectedRating);
+      const btn = document.getElementById('submit-review-btn');
+      btn.disabled = false; btn.textContent = existing ? 'Update Review' : 'Submit Review';
+      document.getElementById('review-modal').classList.add('show');
+      document.body.style.overflow = 'hidden';
+    }
+    function closeReviewModal() {
+      document.getElementById('review-modal').classList.remove('show');
+      document.body.style.overflow = '';
+    }
+    function setRating(val) { selectedRating = val; updateStarDisplay(val); document.getElementById('rating-label').textContent = `${val}/5 — ${ratingLabels[val]}`; }
+    function hoverRating(val) { updateStarDisplay(val); }
+    function resetHover() { updateStarDisplay(selectedRating); }
+    function updateStarDisplay(val) { document.querySelectorAll('#star-input span').forEach((s, i) => s.classList.toggle('active', i < val)); }
+
+    async function submitReview() {
+      const comment = document.getElementById('review-comment').value.trim();
+      const btn = document.getElementById('submit-review-btn');
+      const label = btn.textContent;
+      if (!reviewingAppt) return;
+      if (!selectedRating) { showAlert('review-alert', 'Please select a rating.', 'error'); return; }
+      if (!comment) { showAlert('review-alert', 'Please write a review.', 'error'); return; }
+      btn.disabled = true; btn.innerHTML = '<span class="spinner"></span>Submitting...';
+      try {
+        const data = await apiCall('/api/reviews/submit', 'POST',
+          { appointmentId: reviewingAppt._id, rating: selectedRating, comment });
+        if (data.success) {
+          myReviews[reviewingAppt.psychiatrist] = { rating: selectedRating, comment };
+          closeReviewModal();
+          showToast('⭐ Review saved! Thank you.', 'success');
+          renderPatientAppts(currentApptFilter);
+        } else {
+          showAlert('review-alert', data.message || 'Submission failed.', 'error');
+          btn.disabled = false; btn.textContent = label;
+        }
+      } catch (e) {
+        showAlert('review-alert', 'Server error.', 'error');
+        btn.disabled = false; btn.textContent = label;
+      }
+    }
+    document.getElementById('review-modal').addEventListener('click', function (e) { if (e.target === this) closeReviewModal(); });
 
     async function payForAppointment(appointmentId, button) {
       if (button) { button.disabled = true; button.textContent = 'Opening secure checkout…'; }

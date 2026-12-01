@@ -64,6 +64,32 @@ function hasAppointmentPassed(date, timeSlot) {
   return new Date() >= new Date(y, m - 1, d, endH, endM);
 }
 
+// "HH:MM – HH:MM" -> { start, end } in minutes since midnight (null if it can't be parsed)
+function slotToMinutes(timeSlot) {
+  const parts = (timeSlot || '').split(/[–-]/);
+  if (parts.length < 2) return null;
+  const toMin = t => { const [h, m] = t.trim().split(':').map(Number); return isNaN(h) || isNaN(m) ? null : h * 60 + m; };
+  const start = toMin(parts[0]), end = toMin(parts[1]);
+  return start === null || end === null ? null : { start, end };
+}
+
+// Does this patient already hold an ACTIVE (pending / accepted) appointment on that date
+// whose time overlaps the given slot? Works across ALL doctors, and catches partial overlaps
+// (e.g. 09:00 – 10:00 with one doctor vs 09:30 – 10:30 with another).
+async function findPatientTimeConflict(patientId, date, timeSlot) {
+  const wanted = slotToMinutes(timeSlot);
+  const sameDay = await Appointment.find({
+    patient: patientId,
+    date,
+    status: { $in: ['pending', 'accepted'] }
+  });
+  return sameDay.find(a => {
+    if (a.timeSlot === timeSlot) return true;
+    const other = slotToMinutes(a.timeSlot);
+    return wanted && other && wanted.start < other.end && other.start < wanted.end;
+  }) || null;
+}
+
 function createTransporter() {
   return nodemailer.createTransport({
     service: 'gmail',
@@ -102,7 +128,27 @@ router.get('/slots/:psychiatristId', async (req, res) => {
       status: { $nin: ['rejected', 'expired'] }
     }).select('timeSlot');
     const bookedSlots = booked.map(b => b.timeSlot);
-    const available = allSlots.filter(s => !bookedSlots.includes(s));
+    let available = allSlots.filter(s => !bookedSlots.includes(s));
+
+    // If a patient is logged in, also hide slots that overlap one of THEIR OWN active appointments
+    const viewer = getUser(req);
+    if (viewer) {
+      const mine = await Appointment.find({
+        patient: viewer.id,
+        date,
+        status: { $in: ['pending', 'accepted'] }
+      }).select('timeSlot');
+      if (mine.length) {
+        available = available.filter(s => {
+          const w = slotToMinutes(s);
+          return !mine.some(a => {
+            if (a.timeSlot === s) return true;
+            const o = slotToMinutes(a.timeSlot);
+            return w && o && w.start < o.end && o.start < w.end;
+          });
+        });
+      }
+    }
     return res.json({ success: true, slots: available, availableDays: psy.availableDays });
   } catch (err) {
     res.status(500).json({ success: false, message: err.message });
@@ -148,19 +194,12 @@ router.post('/book', async (req, res) => {
       });
     }
 
-    // Check patient does not already have an appointment at the same date + time with a DIFFERENT doctor
-    const timeConflict = await Appointment.findOne({
-      patient: decoded.id,
-      date,
-      timeSlot,
-      psychiatrist: { $ne: psychiatristId },
-      status: { $in: ['pending', 'accepted'] }
-    });
-
+    // A patient cannot hold two active appointments at the same time (any doctor, overlapping times count too)
+    const timeConflict = await findPatientTimeConflict(decoded.id, date, timeSlot);
     if (timeConflict) {
       return res.status(400).json({
         success: false,
-        message: `You already have an appointment with Dr. ${timeConflict.psychiatristName} at ${timeSlot} on ${date}. Please choose a different time slot.`
+        message: `You already have an appointment with Dr. ${timeConflict.psychiatristName} on ${date} at ${timeConflict.timeSlot} (${timeConflict.status}). You cannot book another appointment at the same time.`
       });
     }
     const [sh, sm] = timeSlot.split('–')[0].trim().split(':').map(Number);

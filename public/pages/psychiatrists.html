@@ -220,26 +220,6 @@
       color: var(--teal);
     }
 
-    .btn-review {
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      border: 1.5px solid #f59e0b;
-      color: #b45309;
-      background: white;
-      border-radius: 8px;
-      padding: 0.55rem 1rem;
-      font-weight: 600;
-      font-size: 0.82rem;
-      cursor: pointer;
-      transition: all 0.2s;
-      font-family: 'DM Sans', sans-serif;
-    }
-
-    .btn-review:hover {
-      background: #fffbeb;
-    }
-
     /* MODALS */
     .modal-overlay {
       position: fixed;
@@ -341,23 +321,6 @@
     .mode-option.selected {
       border-color: var(--teal);
       background: rgba(13, 115, 119, 0.05);
-    }
-
-    .star-input {
-      display: flex;
-      gap: 0.3rem;
-      margin-top: 0.5rem;
-    }
-
-    .star-input span {
-      font-size: 2rem;
-      cursor: pointer;
-      color: #ddd;
-      transition: color 0.15s;
-    }
-
-    .star-input span.active {
-      color: #f59e0b;
     }
 
     .s {
@@ -519,38 +482,6 @@
     </div>
   </div>
 
-  <!-- REVIEW MODAL -->
-  <div class="modal-overlay" id="review-modal">
-    <div class="modal">
-      <div style="display:flex; justify-content:space-between; align-items:flex-start; margin-bottom:1rem;">
-        <div>
-          <div class="modal-title">⭐ Leave a Review</div>
-          <div class="modal-subtitle" id="review-psy-name"></div>
-        </div>
-        <button onclick="closeModal('review-modal')"
-          style="background:none;border:none;font-size:1.5rem;cursor:pointer;color:var(--text-muted);">✕</button>
-      </div>
-      <div id="review-alert" class="alert-box"></div>
-      <div class="mb-3">
-        <label class="form-label">Your Rating *</label>
-        <div class="star-input" id="star-input">
-          <span onclick="setRating(1)" onmouseover="hoverRating(1)" onmouseout="resetHover()">★</span>
-          <span onclick="setRating(2)" onmouseover="hoverRating(2)" onmouseout="resetHover()">★</span>
-          <span onclick="setRating(3)" onmouseover="hoverRating(3)" onmouseout="resetHover()">★</span>
-          <span onclick="setRating(4)" onmouseover="hoverRating(4)" onmouseout="resetHover()">★</span>
-          <span onclick="setRating(5)" onmouseover="hoverRating(5)" onmouseout="resetHover()">★</span>
-        </div>
-        <div id="rating-label" style="font-size:0.82rem;color:var(--text-muted);margin-top:0.4rem;">Click to rate</div>
-      </div>
-      <div class="mb-4">
-        <label class="form-label">Your Review *</label>
-        <textarea id="review-comment" class="form-control" rows="4" placeholder="Share your experience..."
-          style="resize:vertical;"></textarea>
-      </div>
-      <button class="btn-submit" id="submit-review-btn" onclick="submitReview()">Submit Review</button>
-    </div>
-  </div>
-
   <footer>
     <div class="container">
       <div style="text-align:center;">
@@ -570,11 +501,8 @@
     const pageSize = 4;
     let allReviewsMap = {};
     let currentPsychiatrist = null;
-    let currentReviewPsychiatrist = null;
     let selectedSlot = null;
     let selectedMode = null;
-    let selectedRating = 0;
-    const ratingLabels = { 1: 'Poor', 2: 'Fair', 3: 'Good', 4: 'Very Good', 5: 'Excellent' };
 
     document.addEventListener('DOMContentLoaded', async () => {
       const today = new Date().toISOString().split('T')[0];
@@ -586,10 +514,10 @@
       const bannerText = document.getElementById('info-banner-text');
       if (!isLoggedIn) {
         banner.style.display = 'block';
-        bannerText.textContent = 'ℹ️ Only registered patients can book appointments or leave reviews. Please login or register.';
+        bannerText.textContent = 'ℹ️ Only registered patients can book appointments. Please login or register.';
       } else if (isPsy) {
         banner.style.display = 'block';
-        bannerText.textContent = 'ℹ️ Only registered patients can book appointments and leave reviews.';
+        bannerText.textContent = 'ℹ️ Only registered patients can book appointments.';
       }
 
       try {
@@ -814,9 +742,6 @@
           actions = `
         <button class="btn-book" onclick="openBookingModal('${p._id}')">
           Book Appointment
-        </button>
-        <button class="btn-review" onclick="openReviewModal('${p._id}','${p.fullName}')">
-          ⭐ Leave a Review
         </button>`;
         } else if (!isLoggedIn) {
           actions = `<a href="/login" class="btn-login-to-book">🔒 Login to Book</a>`;
@@ -926,48 +851,7 @@
       } catch (e) { showAlert('modal-alert', 'Server error.', 'error'); btn.disabled = false; btn.textContent = 'Submit Appointment Request'; }
     }
 
-    // ===== REVIEWS =====
-    function openReviewModal(psychiatristId, psychiatristName) {
-      currentReviewPsychiatrist = { _id: psychiatristId, fullName: psychiatristName };
-      selectedRating = 0;
-      document.getElementById('review-comment').value = '';
-      document.getElementById('review-alert').style.display = 'none';
-      document.getElementById('review-psy-name').textContent = `for ${psychiatristName}`;
-      document.getElementById('rating-label').textContent = 'Click to rate';
-      updateStarDisplay(0);
-      document.getElementById('review-modal').classList.add('show');
-      document.body.style.overflow = 'hidden';
-    }
-
-    function setRating(val) { selectedRating = val; updateStarDisplay(val); document.getElementById('rating-label').textContent = `${val}/5 — ${ratingLabels[val]}`; }
-    function hoverRating(val) { updateStarDisplay(val); }
-    function resetHover() { updateStarDisplay(selectedRating); }
-    function updateStarDisplay(val) { document.querySelectorAll('#star-input span').forEach((s, i) => s.classList.toggle('active', i < val)); }
-
-    async function submitReview() {
-      const comment = document.getElementById('review-comment').value.trim();
-      const btn = document.getElementById('submit-review-btn');
-      if (!selectedRating) { showAlert('review-alert', 'Please select a rating.', 'error'); return; }
-      if (!comment) { showAlert('review-alert', 'Please write a review.', 'error'); return; }
-      btn.disabled = true; btn.innerHTML = '<span class="spinner"></span>Submitting...';
-      try {
-        const data = await apiCall('/api/reviews/submit', 'POST',
-          { psychiatristId: currentReviewPsychiatrist._id, rating: selectedRating, comment });
-        if (data.success) {
-          closeModal('review-modal');
-          showToast('⭐ Review submitted! Thank you.', 'success');
-          const res = await fetch(`/api/reviews/psychiatrist/${currentReviewPsychiatrist._id}`);
-          const revData = await res.json();
-          if (revData.success) {
-            allReviewsMap[currentReviewPsychiatrist._id] = { avgRating: revData.avgRating, totalReviews: revData.totalReviews, reviews: revData.reviews };
-            renderPsychiatrists(allPsychiatrists);
-          }
-        } else { showAlert('review-alert', data.message || 'Submission failed.', 'error'); btn.disabled = false; btn.textContent = 'Submit Review'; }
-      } catch (e) { showAlert('review-alert', 'Server error.', 'error'); btn.disabled = false; btn.textContent = 'Submit Review'; }
-    }
-
     document.getElementById('booking-modal').addEventListener('click', function (e) { if (e.target === this) closeModal('booking-modal'); });
-    document.getElementById('review-modal').addEventListener('click', function (e) { if (e.target === this) closeModal('review-modal'); });
   </script>
 </body>
 
