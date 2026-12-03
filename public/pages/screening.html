@@ -168,6 +168,8 @@
     .screen-nav {
       display: flex;
       align-items: center;
+      flex-wrap: wrap;
+      gap: 0.6rem;
       justify-content: space-between;
       margin-top: 1.25rem;
     }
@@ -336,6 +338,7 @@
     <div class="screen-card" id="screenCard"></div>
   </div>
 
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
   <script src="/js/app.js"></script>
   <script>
     const S = {
@@ -584,6 +587,8 @@
         if (!seenMeds.has(key)) { seenMeds.add(key); uniqueMedicines.push(m); }
       });
 
+      S.reportMedicines = uniqueMedicines;   // used by the downloadable report
+
       const medField = (label, value) => value ? `
         <div style="min-width:90px;">
           <div style="font-size:0.72rem;text-transform:uppercase;letter-spacing:0.04em;opacity:0.7;">${label}</div>
@@ -698,14 +703,156 @@
         </div>
         <div class="screen-nav">
           <button class="screen-btn-ghost" id="retakeBtn">Retake</button>
+          <button class="btn-nav btn-nav-outline" id="downloadReportBtn">&#11015; Download Report (PDF)</button>
           <a href="/psychiatrists" class="btn-nav btn-nav-primary" style="text-decoration:none;">Find a Psychiatrist</a>
         </div>
       `;
+      document.getElementById('downloadReportBtn').onclick = downloadReport;
       document.getElementById('retakeBtn').onclick = () => {
         S.step = 'intro'; S.sessionId = null; S.currentQuestion = null;
         S.progress = { asked: 0, min: 11, max: 20 };
         render();
       };
+    }
+
+    // ===== DOWNLOADABLE REPORT (PDF, generated in the browser) =====
+    // jsPDF's built-in fonts only cover basic Latin, so swap fancy punctuation for plain characters.
+    function pdfSafe(str) {
+      return String(str == null ? '' : str)
+        .replace(/[\u2013\u2014]/g, '-').replace(/[\u2018\u2019]/g, "'").replace(/[\u201C\u201D]/g, '"')
+        .replace(/[\u2022\u00B7]/g, '-').replace(/\u2026/g, '...')
+        .replace(/[^\x20-\x7E\n]/g, '');
+    }
+
+    async function downloadReport() {
+      if (!window.jspdf) { showToast('PDF library failed to load. Check your internet connection.', 'error'); return; }
+      const btn = document.getElementById('downloadReportBtn');
+      const label = btn.innerHTML;
+      btn.disabled = true; btn.textContent = 'Preparing...';
+
+      const r = S.results || {};
+      const g = r.guidance || {};
+      const meds = S.reportMedicines || [];
+      const cap = t => t ? t.charAt(0).toUpperCase() + t.slice(1) : '';
+
+      // Symptoms the patient answered "Yes" to (from the saved session)
+      let yesAnswers = [];
+      try {
+        const sr = await apiCall(`/api/screening/${S.sessionId}`);
+        if (sr.success && sr.session) yesAnswers = (sr.session.answers || []).filter(a => a.value === 'Yes');
+      } catch (e) { /* report still works without this section */ }
+
+      const { jsPDF } = window.jspdf;
+      const doc = new jsPDF({ unit: 'mm', format: 'a4' });
+      const W = 210, M = 16, CW = W - M * 2;
+      let y = 0;
+
+      const ensure = h => { if (y + h > 280) { doc.addPage(); y = 20; } };
+      const heading = t => {
+        ensure(14); y += 4;
+        doc.setFont('helvetica', 'bold'); doc.setFontSize(12); doc.setTextColor(13, 115, 119);
+        doc.text(pdfSafe(t), M, y);
+        doc.setDrawColor(13, 115, 119); doc.setLineWidth(0.4); doc.line(M, y + 1.8, W - M, y + 1.8);
+        y += 8; doc.setTextColor(40, 40, 40);
+      };
+      const para = (t, opts = {}) => {
+        doc.setFont('helvetica', opts.bold ? 'bold' : 'normal'); doc.setFontSize(opts.size || 10);
+        doc.splitTextToSize(pdfSafe(t), CW - (opts.indent || 0)).forEach(line => {
+          ensure(6); doc.text(line, M + (opts.indent || 0), y); y += 5.2;
+        });
+      };
+      const kv = (k, v) => {
+        ensure(6);
+        doc.setFont('helvetica', 'bold'); doc.setFontSize(10); doc.text(pdfSafe(k), M, y);
+        doc.setFont('helvetica', 'normal'); doc.text(pdfSafe(v), M + 48, y); y += 6;
+      };
+
+      // Header band
+      doc.setFillColor(13, 115, 119); doc.rect(0, 0, W, 30, 'F');
+      doc.setTextColor(255, 255, 255); doc.setFont('helvetica', 'bold'); doc.setFontSize(20);
+      doc.text('MindBridge', M, 14);
+      doc.setFont('helvetica', 'normal'); doc.setFontSize(11);
+      doc.text('Mental Health Screening Report', M, 22);
+      y = 40; doc.setTextColor(40, 40, 40);
+
+      // Patient details
+      heading('Patient Details');
+      kv('Name:', S.name);
+      kv('Age:', String(S.age));
+      kv('Gender:', S.gender);
+      kv('Report date:', new Date().toLocaleString());
+      kv('Questions answered:', String(S.totalQuestions || ''));
+      kv('Reference ID:', String(S.sessionId || ''));
+
+      // Result
+      heading('Screening Result');
+      const disease = r.disease || 'Not determined';
+      kv('Likely condition:', disease);
+      if (r.confidence != null) kv('Model confidence:', Math.round(r.confidence * 100) + '%');
+      if (g.urgency) kv('Urgency level:', cap(g.urgency));
+      if (!r.disease && (r.sectionSummary || []).length) {
+        r.sectionSummary.forEach(s => kv(s.section + ':', s.percentage + '% positive answers'));
+      }
+      if (S.crisisFlag) {
+        y += 2;
+        para('IMPORTANT: You indicated thoughts of self-harm during the screening. Please contact a trusted person or a crisis helpline right away, or visit the nearest emergency service. You do not have to face this alone.', { bold: true });
+      }
+
+      // Symptoms reported
+      heading('Symptoms Reported');
+      if (yesAnswers.length) {
+        yesAnswers.forEach(a => para('- ' + a.question, { indent: 2 }));
+      } else {
+        para('No symptoms were reported as present.');
+      }
+
+      // Medicines
+      heading('Suggested Medicines (Reference Only)');
+      if (meds.length) {
+        const cols = [M, M + 72, M + 106, M + 138];
+        ensure(12);
+        doc.setFillColor(230, 243, 243); doc.rect(M, y - 4.5, CW, 7, 'F');
+        doc.setFont('helvetica', 'bold'); doc.setFontSize(9.5);
+        ['Medicine', 'Strength', 'Dosage', 'Time to take'].forEach((h, i) => doc.text(h, cols[i] + 1, y));
+        y += 6.5;
+        doc.setFont('helvetica', 'normal');
+        meds.forEach(m => {
+          const nameLines = doc.splitTextToSize(pdfSafe(m.name || ''), 68);
+          ensure(nameLines.length * 5 + 3);
+          doc.text(nameLines, cols[0] + 1, y);
+          doc.text(pdfSafe(m.strength || '-'), cols[1] + 1, y);
+          doc.text(pdfSafe(m.dosage || '-'), cols[2] + 1, y);
+          doc.text(pdfSafe(cap(m.timeToTake || '') || '-'), cols[3] + 1, y);
+          y += nameLines.length * 5;
+          doc.setDrawColor(220, 220, 220); doc.setLineWidth(0.2); doc.line(M, y - 2.5, W - M, y - 2.5);
+          y += 1.5;
+        });
+      } else {
+        para('No medicines are suggested for this result.');
+      }
+
+      // Guidance
+      if ((g.selfCare && g.selfCare.length) || g.recommendedAction) {
+        heading('Suggested Next Steps');
+        (g.selfCare || []).forEach(t => para('- ' + t, { indent: 2 }));
+        if (g.recommendedAction) { y += 1.5; para(g.recommendedAction, { bold: true }); }
+      }
+
+      // Disclaimer
+      heading('Important Notice');
+      para('This report is an automated screening suggestion, not a clinical diagnosis or prescription. Medicine details are for reference only. Do not start, stop or change any medicine without the advice of a licensed psychiatrist. Please book a consultation for a proper evaluation.', { size: 9 });
+
+      // Footer on every page
+      const pages = doc.getNumberOfPages();
+      for (let i = 1; i <= pages; i++) {
+        doc.setPage(i); doc.setFont('helvetica', 'normal'); doc.setFontSize(8); doc.setTextColor(130, 130, 130);
+        doc.text('MindBridge - Screening Report', M, 290);
+        doc.text(`Page ${i} of ${pages}`, W - M, 290, { align: 'right' });
+      }
+
+      const safeName = (S.name || 'patient').trim().replace(/[^a-z0-9]+/gi, '_');
+      doc.save(`MindBridge_Screening_Report_${safeName}.pdf`);
+      btn.disabled = false; btn.innerHTML = label;
     }
 
     function escapeHtml(str) {
